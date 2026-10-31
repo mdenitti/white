@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Krabbel</title>
+  <meta name="description" content="Krabbel: teken en raad samen op een 3D whiteboard, tegen de klok." />
+  <meta name="theme-color" content="#0d1430" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1430'/%3E%3Cpath d='M14 44c8-18 14-24 18-14s10 6 18-12' stroke='%23ffd23f' stroke-width='7' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Caveat+Brush&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/style.css" />
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/three/addons/" } }
+  </script>
+</head>
+<body data-screen="home">
+  <div id="scene" aria-hidden="true"></div>
+  <div id="vignette" aria-hidden="true"></div>
+  <div id="flash" aria-hidden="true"></div>
+  <div id="floaters" aria-hidden="true"></div>
+
+  <main id="ui">
+    <!-- ───────── Startscherm ───────── -->
+    <section id="home" class="screen is-active" aria-labelledby="logo">
+      <div class="home-panel">
+        <h1 id="logo" class="logo">Krabbel</h1>
+        <p class="tagline">Eén tekent, de rest raadt. De klok tikt, het licht kleurt rood, en elke seconde kost punten.</p>
+
+        <form id="home-form" class="home-form" autocomplete="off">
+          <label class="field">
+            <span>Je naam</span>
+            <input id="name" name="name" maxlength="16" required placeholder="bv. Sanne" />
+          </label>
+          <fieldset class="field">
+            <legend>Je stiftkleur</legend>
+            <div id="colors" class="caps" role="radiogroup" aria-label="Stiftkleur"></div>
+          </fieldset>
+          <button id="create" class="btn btn-primary" type="submit" value="create">Nieuw spel starten</button>
+          <div class="join-row">
+            <label class="field code-field">
+              <span>Kamercode</span>
+              <input id="code" name="code" maxlength="4" placeholder="ABCD" inputmode="text" autocapitalize="characters" spellcheck="false" />
+            </label>
+            <button id="join" class="btn" type="submit" value="join">Meedoen</button>
+          </div>
+        </form>
+
+        <div class="hall">
+          <h2>Hall of fame</h2>
+          <ol id="leaderboard" class="leaderboard"><li class="empty">Nog geen spellen gespeeld. Wordt de eerste naam op deze lijst.</li></ol>
+          <p id="stats" class="stats"></p>
+        </div>
+      </div>
+      <div class="stage home-stage">
+        <p id="replay-caption" class="replay-caption" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <!-- ───────── Lobby ───────── -->
+    <section id="lobby" class="screen" aria-labelledby="lobby-title">
+      <div class="lobby-panel">
+        <h2 id="lobby-title" class="visually-hidden">Wachtkamer</h2>
+        <div class="room-code">
+          <span class="room-code-label">Kamercode</span>
+          <div id="room-code" class="code-tiles" aria-live="polite"></div>
+          <button id="copy-link" class="btn btn-small" type="button">Kopieer uitnodigingslink</button>
+        </div>
+
+        <div class="lobby-block">
+          <h3>Spelers <span id="player-count" class="count"></span></h3>
+          <ul id="lobby-players" class="lobby-players"></ul>
+        </div>
+
+        <div class="lobby-block settings" id="settings">
+          <h3>Instellingen</h3>
+          <div class="setting">
+            <span id="lbl-rounds">Rondes</span>
+            <div class="stepper" role="group" aria-labelledby="lbl-rounds">
+              <button type="button" class="btn btn-icon" data-step="-1" aria-label="Minder rondes">−</button>
+              <output id="set-rounds">3</output>
+              <button type="button" class="btn btn-icon" data-step="1" aria-label="Meer rondes">+</button>
+            </div>
+          </div>
+          <div class="setting">
+            <span id="lbl-time">Tekentijd</span>
+            <div class="segmented" id="set-time" role="radiogroup" aria-labelledby="lbl-time">
+              <button type="button" data-value="50">50s</button>
+              <button type="button" data-value="80">80s</button>
+              <button type="button" data-value="110">110s</button>
+            </div>
+          </div>
+          <div class="setting">
+            <span id="lbl-diff">Woorden</span>
+            <div class="segmented" id="set-diff" role="radiogroup" aria-labelledby="lbl-diff">
+              <button type="button" data-value="makkelijk">Makkelijk</button>
+              <button type="button" data-value="mix">Gemengd</button>
+              <button type="button" data-value="moeilijk">Pittig</button>
+            </div>
+          </div>
+        </div>
+
+        <button id="start" class="btn btn-primary btn-big" type="button">Start het spel</button>
+        <p id="lobby-hint" class="lobby-hint"></p>
+        <button id="leave" class="btn-link" type="button">Kamer verlaten</button>
+      </div>
+      <div class="stage lobby-stage"></div>
+    </section>
+
+    <!-- ───────── Spel ───────── -->
+    <section id="hud" class="screen" aria-label="Spel">
+      <aside class="scores" aria-label="Scorebord">
+        <div class="scores-head">
+          <span id="round-label" class="round-label">Ronde 1/3</span>
+          <span id="golden-badge" class="golden-badge" hidden>Gouden ronde ×2</span>
+        </div>
+        <ol id="scoreboard" class="scoreboard"></ol>
+      </aside>
+
+      <header class="hud-top">
+        <div class="hint-wrap">
+          <span id="hint-label" class="hint-label">Raad het woord</span>
+          <div id="hint" class="hint" aria-live="polite"></div>
+        </div>
+        <div id="timer" class="timer" role="timer" aria-label="Resterende tijd">
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="timer-track" cx="50" cy="50" r="44" />
+            <circle id="timer-ring" class="timer-ring" cx="50" cy="50" r="44" />
+          </svg>
+          <span id="timer-num" class="timer-num">--</span>
+        </div>
+      </header>
+
+      <div class="stage game-stage">
+        <!-- Overlays boven het bord -->
+        <div id="ov-intro" class="overlay" hidden>
+          <p id="intro-round" class="intro-round"></p>
+          <p id="intro-sub" class="intro-sub"></p>
+        </div>
+
+        <div id="ov-choose" class="overlay" hidden>
+          <div id="choose-mine" class="choose-mine">
+            <h2 class="ov-title">Kies wat je tekent</h2>
+            <div id="choices" class="choices"></div>
+            <div class="choose-bar"><span id="choose-fill"></span></div>
+          </div>
+          <div id="choose-wait" class="choose-wait">
+            <h2 class="ov-title"><span id="chooser-name"></span> kiest een woord</h2>
+            <p class="dots" aria-hidden="true"><span></span><span></span><span></span></p>
+          </div>
+        </div>
+
+        <div id="ov-reveal" class="overlay" hidden>
+          <p id="reveal-reason" class="reveal-reason"></p>
+          <p class="reveal-label">Het woord was</p>
+          <p id="reveal-word" class="reveal-word"></p>
+          <ul id="reveal-deltas" class="deltas"></ul>
+        </div>
+
+        <div id="ov-over" class="overlay overlay-over" hidden>
+          <h2 id="winner" class="winner"></h2>
+          <ol id="final-list" class="final-list"></ol>
+          <div class="over-actions">
+            <button id="again" class="btn btn-primary" type="button">Nog een spel</button>
+            <button id="home-btn" class="btn" type="button">Terug naar start</button>
+          </div>
+          <p id="over-hint" class="over-hint"></p>
+        </div>
+      </div>
+
+      <footer class="tray">
+        <div class="tools" id="tools" aria-label="Tekengereedschap">
+          <div id="palette" class="caps caps-tray" role="radiogroup" aria-label="Kleur"></div>
+          <div class="sizes" role="radiogroup" aria-label="Diktes" id="sizes"></div>
+          <div class="toolset" role="radiogroup" aria-label="Gereedschap">
+            <button type="button" class="tool is-on" data-tool="pen" title="Stift (B)" aria-label="Stift">
+              <svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18 4 20z" /></svg>
+            </button>
+            <button type="button" class="tool" data-tool="eraser" title="Wisser (E)" aria-label="Wisser">
+              <svg viewBox="0 0 24 24"><path d="M8 20h12M5.5 15.5l9-9a2 2 0 012.8 0l1.7 1.7a2 2 0 010 2.8L12 18H8l-2.5-2.5z" /></svg>
+            </button>
+            <button type="button" class="tool" data-tool="fill" title="Emmer (F)" aria-label="Vullen">
+              <svg viewBox="0 0 24 24"><path d="M5 11l7-7 7 7-7 7-7-7zM19 15s2 2.4 2 3.7a2 2 0 01-4 0c0-1.3 2-3.7 2-3.7z" /></svg>
+            </button>
+          </div>
+          <div class="toolset">
+            <button type="button" class="tool" id="undo" title="Ongedaan maken (Ctrl+Z)" aria-label="Ongedaan maken">
+              <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3" /></svg>
+            </button>
+            <button type="button" class="tool" id="clear" title="Bord leegvegen" aria-label="Bord leegvegen">
+              <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+            </button>
+          </div>
+        </div>
+        <div class="reactions" id="reactions" aria-label="Reageer">
+          <span class="reactions-label">Reageer</span>
+        </div>
+      </footer>
+
+      <aside class="chat" aria-label="Gokken en chat">
+        <ol id="chat-log" class="chat-log" aria-live="polite"></ol>
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <input id="chat-input" maxlength="80" placeholder="Typ je gok…" aria-label="Gok of bericht" />
+          <button class="btn btn-small" type="submit">Stuur</button>
+        </form>
+      </aside>
+    </section>
+  </main>
+
+  <button id="sound" class="sound-toggle" type="button" aria-label="Geluid uit" aria-pressed="true">
+    <svg class="ic-on" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zM16 8.5a5 5 0 010 7M18.5 6a8.5 8.5 0 010 12" /></svg>
+    <svg class="ic-off" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zM17 9l5 6M22 9l-5 6" /></svg>
+  </button>
+  <div id="toast" class="toast" role="status" aria-live="assertive"></div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
