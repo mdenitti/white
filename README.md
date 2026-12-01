@@ -2,6 +2,8 @@
 
 Een multiplayer teken-en-raadspel op een 3D whiteboard. Eén speler tekent, de rest raadt via de chat, en de klok tikt.
 
+> 📚 **Cursus nodig?** In [`docs/krabbel-cursus.md`](docs/krabbel-cursus.md) lees je hoe dit project werkt en bouw je het zelf na — van Socket.IO en spelstate tot Three.js, Web Audio, SQLite, testen en deployen. Voor wie het kort wil: [`docs/quickstart.md`](docs/quickstart.md).
+
 ## Starten
 
 ```bash
