@@ -68,3 +68,35 @@ npm test
 ```
 
 Unit-tests voor de spelregels en de database, plus integratietests die met echte Socket.IO-clients een volledig spel spelen.
+
+## Online zetten
+
+Krabbel heeft één langlopend Node-proces met WebSockets nodig. De spelstatus, klok en tekeningen leven in het geheugen en Socket.IO stuurt ze realtime door. Serverless platforms (Vercel, Netlify, Cloudflare Pages) en statische hosting kunnen dat niet draaien. Draai dus altijd één instantie; horizontaal schalen kan pas met een Socket.IO-adapter (bijv. Redis) én gedeelde spelstate.
+
+Instellingen: `PORT` (standaard 3000), `DB_FILE` (standaard `data/krabbel.db`, bijv. `/data/krabbel.db` op een volume).
+
+`GET /healthz` geeft `{ ok: true }` en wordt door de meeste platforms als healthcheck gebruikt.
+
+### Render (gratis)
+
+`render.yaml` staat klaar: New → Blueprint → kies deze repo. Render zet Node 22 en `npm start` zelf goed.
+
+Let op de grenzen van de gratis tier:
+
+- De service slaapt na 15 minuten zonder verkeer (ook WebSocket-berichten tellen). Een lobby waarin niemand typt of tekent kan dus in slaap vallen; de volgende bezoeker wacht ~1 minuut.
+- De schijf is tijdelijk. `data/krabbel.db` wordt bij elke herstart opnieuw aangemaakt met de 250 woorden. Het spel werkt daarna gewoon, maar leaderboard, statistieken en eerder getekende tekeningen zijn weg.
+- Geen persistent disk op de gratis tier. Wil je die data houden, dan heb je een betaalde instance + disk nodig, of een externe database.
+
+Tip: zet een gratis uptime-check (bijv. UptimeRobot of cron-job.org) op `/healthz` elke 10 minuten. Dan slaapt de service niet weg tijdens een stille lobby. Let op: 750 gratis instance-uren per maand is genoeg voor precies één altijd-aan service.
+
+### Docker / Northflank / eigen VPS
+
+```bash
+docker build -t krabbel .
+docker run -p 3000:3000 -v krabbel-data:/app/data krabbel
+```
+
+Met de volume-mount blijft SQLite wél bewaard. Op een altijd-aan host (Northflank Sandbox, Oracle Cloud Always Free, een VPS) verhoog je `DB_FILE` niet nodig: mount gewoon `/app/data`.
+
+Voor een echte altijd-aan gratis optie is Oracle Cloud Always Free (2 ARM-OCPU's, 12 GB RAM, 200 GB schijf) de sterkste keuze: Node 22 installeren, repo clonen, `npm ci --omit=dev`, en draaien onder systemd achter Caddy/nginx voor HTTPS en WebSocket-proxying.
+

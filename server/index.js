@@ -21,6 +21,7 @@ export function createApp({ dbFile = join(root, 'data', 'krabbel.db'), timing } 
   app.use('/vendor/three', express.static(join(root, 'node_modules', 'three', 'build')));
   app.use('/vendor/three/addons', express.static(join(root, 'node_modules', 'three', 'examples', 'jsm')));
 
+  app.get('/healthz', (req, res) => res.json({ ok: true, rooms: rooms.size, uptime: Math.round(process.uptime()) }));
   app.get('/api/leaderboard', (req, res) => res.json(repo.leaderboard(10)));
   app.get('/api/stats', (req, res) => res.json({ ...repo.stats(), liveRooms: rooms.size }));
   app.get('/api/drawings/recent', (req, res) => res.json(repo.recentDrawings(6)));
@@ -118,8 +119,24 @@ export function createApp({ dbFile = join(root, 'data', 'krabbel.db'), timing } 
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT) || 3000;
-  const instance = createApp();
+  const instance = createApp({ dbFile: process.env.DB_FILE });
   instance.listen(port).then((p) => {
     console.log(`\n  ✏️  Krabbel draait op http://localhost:${p}\n`);
   });
+
+  // Render/Fly/Docker sturen SIGTERM bij een deploy of herstart: ruim netjes op
+  // zodat SQLite niet met een halfgeschreven WAL-bestand achterblijft.
+  let closing = false;
+  const shutdown = async (signal) => {
+    if (closing) return;
+    closing = true;
+    console.log(`\n  ${signal} ontvangen, Krabbel stopt…`);
+    try {
+      await instance.close();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
