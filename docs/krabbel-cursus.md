@@ -1,10 +1,10 @@
-![Krabbel banner](docs/krabbel-banner.svg)
+![Krabbel banner](krabbel-banner.svg)
 
 # Krabbel: een realtime multiplayer teken-en-raadspel bouwen
 
 **Moeilijkheidsgraad: 4 op 5**
 
-**Welkom!** In deze cursus bouw je **Krabbel** — een multiplayer spel waar één speler tekent op een 3D-whiteboard en de rest raadt via de chat, tegen de klok. We doen dat met **Node 22**, **Express**, **Socket.IO 4**, **Three.js** en de ingebouwde **`node:sqlite`** module (geen native build nodig).
+**Welkom!** In deze cursus lees je niet alleen hoe **Krabbel** werkt — je bouwt het stap voor stap na. Een multiplayer spel waar één speler tekent op een 3D-whiteboard en de rest raadt via de chat, tegen de klok. We gebruiken **Node 22**, **Express**, **Socket.IO 4**, **Three.js** en de ingebouwde **`node:sqlite`** module (geen native build nodig).
 
 Je leert:
 - Een **stateful WebSocket-server** met in-memory kamers, timers en autoritatieve spelregels
@@ -119,15 +119,15 @@ Open **twee tabbladen** op `http://localhost:3000`, maak een spel aan in tabblad
 ### Micro-oefening 1: project verkennen
 
 > 1. Open `server/index.js`. Hoeveel regels? Wat importeert het?
-> 2. Open `public/js/main.js` regel 58: hoe wordt de Socket.IO-client geïnitialiseerd?
-> 3. Kijk in `data/`: wat zit er in `krabbel.db` na de eerste start?
+> 2. Zoek in `public/js/main.js` waar de Socket.IO-client geïnitialiseerd wordt. Wat is de `transports` optie?
+> 3. Kijk in `data/`: welke bestanden staan er na de eerste start?
 
 <details>
 <summary>Klik voor antwoorden</summary>
 
-1. ~125 regels. Importeert: `express`, `http`, `socket.io`, `url`, `path`, `db.js`, `game.js`, `util.js`.
+1. 142 regels. Importeert: `express`, `node:http`, `socket.io`, `node:url`, `node:path`, `db.js`, `game.js`, `util.js`.
 2. `const socket = io({ transports: ['websocket', 'polling'] });` — probeert WebSocket eerst, valt terug op polling.
-3. Na de eerste `npm start` worden 253 Nederlandse woorden ge-seed (makkelijk/gemiddeld/moeilijk). Je ziet `krabbel.db`, `-shm`, `-wal` (WAL-mode).
+3. `krabbel.db`, `krabbel.db-shm` en `krabbel.db-wal` (WAL-mode). In de database zitten 254 Nederlandse woorden, verdeeld over makkelijk/gemiddeld/moeilijk.
 
 </details>
 
@@ -208,6 +208,8 @@ export function createApp({ dbFile = join(root, 'data', 'krabbel.db'), timing } 
     socket.on('draw:cursor', (pos) => {
       const c = current();
       if (!c || c.room.drawerId !== c.pid || c.room.phase !== 'drawing') return;
+      const x = Number(pos?.x), y = Number(pos?.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       socket.to(c.room.code).volatile.emit('draw:cursor', { x, y, down: !!pos.down }); // volatile = drop bij congestie
     });
 
@@ -219,6 +221,7 @@ export function createApp({ dbFile = join(root, 'data', 'krabbel.db'), timing } 
   });
 
   // Graceful shutdown (SIGTERM van Docker/Render)
+  const instance = { app, server, io, repo, rooms };
   let closing = false;
   const shutdown = async (signal) => {
     if (closing) return;
@@ -514,10 +517,20 @@ applyDrawOp(playerId, op) {
       this.pointCount += pts.length / 2;
       return { k: 'p', p: pts };
     }
-    case 'f': return { k: 'f', x: n(op.x), y: n(op.y), c: cleanColor(op.c) }; // flood fill
-    case 'u': if (!this.ops.length) return null; this.ops.pop(); return { k: 'u' }; // undo
-    case 'x': this.ops.push({ k: 'x' }); return { k: 'x' }; // clear
-    default: return null;
+    case 'f': {
+      const clean = { k: 'f', x: n(op.x), y: n(op.y), c: cleanColor(op.c) };
+      this.ops.push(clean);
+      return clean;
+    }
+    case 'u':
+      if (!this.ops.length) return null;
+      this.ops.pop();
+      return { k: 'u' };
+    case 'x':
+      this.ops.push({ k: 'x' });
+      return { k: 'x' };
+    default:
+      return null;
   }
 }
 ```
@@ -537,7 +550,14 @@ applyDrawOp(playerId, op) {
 ```javascript
 handleChat(playerId, rawText) {
   const player = this.players.get(playerId);
-  const text = String(rawText).trim().slice(0, 80);
+  if (!player) return;
+  const now = Date.now();
+  if (now - player.lastChatAt < 350) return;          // rate limit
+  player.lastChatAt = now;
+  const text = String(rawText ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 80);
+  if (!text) return;
+
+  const msg = { type: 'msg', id: player.id, name: player.name, color: player.color, text, at: now };
   const canGuess = this.phase === 'drawing' && player.id !== this.drawerId && !player.guessed;
 
   if (!canGuess) {
@@ -555,7 +575,9 @@ handleChat(playerId, rawText) {
   const verdict = judgeGuess(text, this.word);
   if (verdict === 'exact') return this.correctGuess(player);
   this.io.to(this.code).emit('chat', msg);
-  if (verdict === 'close') this.io.to(player.socketId).emit('chat', { type: 'close', text: `'${text}' is heel dichtbij!` });
+  if (verdict === 'close') {
+    this.io.to(player.socketId).emit('chat', { type: 'close', text: `'${text}' is heel dichtbij!`, at: now });
+  }
 }
 ```
 
@@ -598,23 +620,29 @@ De **tekenaar** verdient `drawerPoints` = 80% van het gemiddelde van de raderpun
 
 ### Micro-oefening 3: een nieuwe fase toevoegen
 
-> Voeg een fase `intermission` (5 s) toe **tussen** `reveal` en de volgende `choosing`. Toon een "Volgende tekenaar: Naam" bericht. Pas `nextTurn` en `endTurn` aan.
+> Voeg een fase `intermission` (5 s) toe **tussen** `reveal` en de volgende `choosing`. Toon een "Volgende tekenaar: Naam" bericht. Pas `DEFAULT_TIMING` en `endTurn` aan.
 
 <details>
-<summary>Oplossing (schets)</summary>
+<summary>Oplossing (getest)</summary>
 
 ```javascript
-// In DEFAULT_TIMING:
-intermission: 5000,
+// 1. In DEFAULT_TIMING:
+intermission: 5000, // korte pauze tussen reveal en de volgende tekenaar
 
-// In endTurn, na reveal (in plaats van later(reveal) → nextTurn):
-this.setPhase('intermission', this.timing.intermission);
-this.io.to(this.code).emit('intermission', { nextDrawerName: nextDrawer?.name });
-this.later(this.timing.intermission, () => this.nextTurn());
+// 2. In endTurn, laatste regel (was: this.later(this.timing.reveal, () => this.nextTurn())):
+this.later(this.timing.reveal, () => {
+  const next = this.queue.find((id) => this.players.get(id)?.connected);
+  const nextName = next ? this.players.get(next).name : null;
+  this.setPhase('intermission', this.timing.intermission);
+  this.io.to(this.code).emit('intermission', { nextDrawerName: nextName });
+  this.broadcastState();
+  this.later(this.timing.intermission, () => this.nextTurn());
+});
 
-// In publicState(): voeg nextDrawerName toe bij phase === 'intermission'.
-// Client: luister naar 'intermission', toon bericht 5s.
+// 3. Client: luister naar 'intermission' en toon nextDrawerName 5 s.
 ```
+
+> **Let op:** de integratietest moet je `timing` object aanpassen met `intermission: 200`, anders duurt elke beurt 5 s langer en kan de test timeouten.
 
 </details>
 
@@ -645,6 +673,7 @@ drawStroke(stroke, from) {
   const p = stroke.p;
   const X = (i) => p[i * 2] * BOARD_W;
   const Y = (i) => p[i * 2 + 1] * BOARD_H;
+  const n = p.length / 2;
 
   if (from === 0) {
     ctx.beginPath();
@@ -679,7 +708,7 @@ floodFill(nx, ny, hex) {
   const sy = Math.floor(ny * (BOARD_H - 1));
   const img = this.ctx.getImageData(0, 0, BOARD_W, BOARD_H);
   const d = img.data;
-  const [fr, fg, fb] = hex.match(/\w\w/g).map(x => parseInt(x, 16));
+  const [fr, fg, fb] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
   const start = (sy * BOARD_W + sx) * 4;
   const [tr, tg, tb] = [d[start], d[start + 1], d[start + 2]];
   if (Math.abs(tr - fr) < 8 && Math.abs(tg - fg) < 8 && Math.abs(tb - fb) < 8) return; // al die kleur
@@ -774,16 +803,27 @@ export class Stage {
 ```javascript
 makeBlob(player) {
   const group = new THREE.Group();
-  const body = new THREE.Mesh(blobGeometry, new THREE.MeshStandardMaterial({ color: player.color, roughness: 0.4 }));
-  const head = new THREE.Mesh(headGeometry, new THREE.MeshStandardMaterial({ color: player.color }));
-  const nameSprite = this.drawLabel(player.name); // canvas → sprite texture
-  group.add(body, head, nameSprite);
-  return group;
+  const bodyMat = new THREE.MeshPhysicalMaterial({ color: player.color, roughness: 0.25, clearcoat: 1, transparent: true });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.58, 48, 32), bodyMat);
+  body.castShadow = true;
+  group.add(body);
+
+  // Ogen die de pen volgen
+  const eyes = [-0.21, 0.21].map((x) => { /* wit + pupil, zie broncode */ });
+  // Stift-hoedje voor de tekenaar, kroontje voor de leider
+  const hat = this.makeMarker(player.color); hat.visible = false; body.add(hat);
+  const crown = /* ... */; crown.visible = false; body.add(crown);
+
+  // Naamlabel als sprite (canvas → texture)
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthWrite: false }));
+  label.position.y = 1.05;
+  group.add(label);
+  return { group, body, eyes, hat, crown, label, jump: 0, ... };
 }
 
-setPlayers(players, { drawerId }) {
+setPlayers(players, { drawerId = null } = {}) {
   // Bestaande blobs hergebruiken, nieuwe toevoegen, oude verwijderen
-  // Drawer krijgt een pen in de hand
+  // Zet hat.visible voor de tekenaar en crown.visible voor de leider
 }
 ```
 
@@ -800,20 +840,23 @@ setPlayers(players, { drawerId }) {
 
 ```javascript
 boardPoint(clientX, clientY, clampToBoard = false) {
-  const rect = this.renderer.domElement.getBoundingClientRect();
-  const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
-  const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
-  this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
-  const hits = this.raycaster.intersectObject(this.boardMesh);
-  if (hits.length) {
-    const uv = hits[0].uv;  // 0–1 coördinaten op het vlak
-    return clampToBoard ? { x: Math.max(0, Math.min(1, uv.x)), y: Math.max(0, Math.min(1, uv.y)) } : uv;
+  this.pointer.set((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
+  this.raycaster.setFromCamera(this.pointer, this.camera);
+  if (clampToBoard) {
+    // Snijpunt met het bordvlak (z=0), ook buiten de rand: lijnen lopen netjes door tot de rand.
+    const ray = this.raycaster.ray;
+    if (Math.abs(ray.direction.z) < 1e-6) return null;
+    const t = -ray.origin.z / ray.direction.z;
+    const p = ray.origin.clone().addScaledVector(ray.direction, t);
+    return { x: Math.min(1, Math.max(0, p.x / BW + 0.5)), y: Math.min(1, Math.max(0, 0.5 - p.y / BH)) };
   }
-  return null;
+  const hit = this.raycaster.intersectObject(this.surface, false)[0];
+  if (!hit) return null;
+  return { x: hit.uv.x, y: 1 - hit.uv.y };
 }
 ```
 
-> **UV-coördinaten** van de raycaster zijn direct de **genormaliseerde canvas-coördinaten** (0–1) die naar de server gaan.
+> **Twee modi:** zonder `clampToBoard` krijg je alleen een punt als de raycast het bord raakt (voor hover). Met `clampToBoard` snijdt de raycast het oneindige bordvlak op z=0, ook buiten de rand — zo lopen lijnen netjes door tot de rand in plaats van te stoppen.
 
 ---
 
@@ -826,9 +869,9 @@ boardPoint(clientX, clientY, clampToBoard = false) {
 ```javascript
 class AudioEngine {
   constructor() {
-    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    this.music = this.ctx.createGain(); this.music.connect(this.ctx.destination);
-    this.sfx = this.ctx.createGain(); this.sfx.connect(this.ctx.destination);
+    this.ctx = null;              // wordt pas bij unlock() aangemaakt
+    this.music = this.ctx?.createGain();
+    this.sfx = this.ctx?.createGain();
     this.mode = 'off';   // 'off' | 'lobby' | 'game' | 'silent'
     this.tension = 0;    // 0–1, stijgt in laatste 15s
   }
@@ -847,20 +890,22 @@ class AudioEngine {
 }
 ```
 
-> **`unlock()`** moet vanuit een gebruikersactie (klik/toets) aangeroepen worden — browsers blokkeren autoplay. In `main.js` gebeurt dat bij `pointerdown` en `keydown` (`{ once: true }`).
+> **`unlock()`** moet vanuit een gebruikersactie (klik/toets) aangeroepen worden — browsers blokkeren autoplay. In `main.js` gebeurt dat bij `pointerdown` en `keydown` (`{ once: true }`). Vóór `unlock()` is `this.ctx` nog `null` en doet `play()` niets.
 
 ### Geluidseffecten (synthetisch)
 
 | Effect | Hoe gemaakt |
 |--------|-------------|
 | `click` | Driehoeks-golf 880 Hz, 60 ms |
-| `pop` | Zinus 520 Hz + glide 2.2 octaven, 180 ms |
+| `pop` | Sinus 520 Hz + glide 2.2 octaven, 180 ms |
 | `whoosh` | Bandpass noise 300→5000 Hz, 600 ms |
 | `heartbeat` | Twee kicks korte opeenvolging, volume × `strength` |
 | `correct` | Arpegio omhoog (major triad) |
 | `shrink` | Pitch-up noise sweep |
 | `reveal` | Major chord (goed) / tritone (mis) |
 | `fanfare` | Snelle arpegio's, confetti-synced |
+
+> Er zijn ook effecten voor `tick`, `drumroll`, `timeUp`, `yourTurn`, `round`, `undo`, `wipe`, `fill`, `leave`, `flip`, `close`, `myCorrect` en `react` — samen 21 stuks, allemaal synthetisch.
 
 ### Spanningsopbouw
 
@@ -872,7 +917,7 @@ schedule() {
   const bpm = this.mode === 'game' ? 100 + this.tension * 34 : 84;
   // Pad-filter opent met tension: 1200 Hz → 6400 Hz
   // Hat-patroon verdubbelt bij hoge tension
-  // Hartslag + tick in de laatste seconden (aangeroepen uit renderClock)
+  // Hartslag + tick in de laatste seconden (aangeroepen uit de tick-lus)
 }
 ```
 
@@ -891,9 +936,9 @@ const store = { get, set };      // localStorage wrapper
 const session = { get, set };    // sessionStorage wrapper
 
 const me = {
-  token: session.get('krabbel:token') || crypto.randomUUID(),
+  token: session.get('krabbel:token') || (crypto.randomUUID?.() ?? String(Math.random()).slice(2) + Date.now()),
   name: store.get('krabbel:name', ''),
-  color: store.get('krabbel:color', PLAYER_COLORS[0]),
+  color: store.get('krabbel:color', PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)]),
 };
 
 const socket = io({ transports: ['websocket', 'polling'] });
@@ -916,23 +961,42 @@ function showScreen(name) {
 | `home` | Startscherm, naam/kleur, Nieuw spel / Join code |
 | `lobby` | Spelerslijst, instellingen (host), Start knop |
 | `hud` | 3D canvas, chat, toolbar, klok, hints |
-| `replay` | Afspelen van recente tekeningen (achtergrond op home) |
+
+> De replay van recente tekeningen draait op de achtergrond van het startscherm; het is geen apart scherm.
 
 ### Socket listeners (kern)
 
 ```javascript
-socket.on('connect', () => { if (state?.phase !== 'home') socket.emit('room:join', { code: state.code, ... }); });
+socket.on('connect', () => {
+  // Na een disconnect: terug de kamer in met dezelfde token.
+  if (state?.code) socket.emit('room:join', { code: state.code, name: me.name, color: me.color, token: me.token });
+});
 socket.on('disconnect', () => toast('Verbinding verbroken. Opnieuw verbinden…', true));
 
 socket.on('room:state', (s) => {
   clockOffset = s.now - Date.now();  // server-tijd sync
+  const phaseChanged = s.phase !== prevPhase;
+  const prevDrawer = state?.drawerId;
+  const prevPlayers = state?.players.length ?? 0;
   state = s;
-  renderPlayers();                   // spelerslijst + 3D-blobs
-  renderHint();                      // gemaskeerd woord
-  renderClock();                     // klok + spanning
-  if (s.phase === 'lobby') showScreen('lobby');
-  else showScreen('hud');            // intro/choosing/drawing/reveal/gameover → HUD
-  if (s.phase !== prevPhase) onPhase(s.phase);  // muziek/overlay per fase
+  document.body.dataset.phase = s.phase;
+
+  stage.setPlayers(s.players, { drawerId: ['choosing', 'drawing'].includes(s.phase) ? s.drawerId : null });
+  if (s.players.length > prevPlayers && prevPlayers > 0) audio.play('pop');
+
+  if (s.phase === 'lobby') {
+    showScreen('lobby');
+    renderLobby();
+    setOverlay(null);
+  } else {
+    showScreen('hud');               // intro/choosing/drawing/reveal/gameover → HUD
+    renderScoreboard();
+    renderTray();
+    if (phaseChanged || s.drawerId !== prevDrawer) onPhase(s.phase);  // muziek/overlay per fase
+    renderHint();                    // gemaskeerd woord
+    if (s.phase === 'choosing') renderChoose();
+  }
+  if (phaseChanged && s.phase === 'lobby') onPhase('lobby');
   prevPhase = s.phase;
 });
 
@@ -964,65 +1028,151 @@ socket.on('guess:correct', ({ playerId, points, order }) => {
   stage.playerJump(playerId, order === 0 ? 1.3 : 1);
   stage.scorePop(playerId, `+${points}`, '#6be3a5');
   stage.confettiBurst(playerId, order === 0 ? 70 : 40);
-  audio.play(order === 0 ? 'myCorrect' : 'correct');
+  if (playerId === myId) {
+    audio.play('myCorrect');
+    flash('#6be3a5', 0.45);      // groene flits als jij het raadt
+  } else audio.play('correct');
 });
-socket.on('hint', () => { renderHint(); audio.play('hint'); });
-socket.on('clock:shrink', () => { audio.play('shrink'); stage.setTension(1); });
+
+socket.on('hint', () => audio.play('hint'));
+
+socket.on('clock:shrink', () => {
+  audio.play('shrink');
+  const t = $('#timer');
+  t.classList.remove('is-shrunk');   // animatie opnieuw afspelen
+  void t.offsetWidth;
+  t.classList.add('is-shrunk');
+  toast('De helft heeft het! De klok versnelt…');
+});
+
 socket.on('turn:reveal', (r) => {
+  const reasons = {
+    allGuessed: 'Iedereen had het!',
+    timeUp: r.guessedBy ? 'Tijd op!' : 'Tijd op! Niemand had het…',
+    drawerLeft: 'De tekenaar is vertrokken',
+  };
+  $('#reveal-reason').textContent = reasons[r.reason] || '';
+  $('#reveal-word').replaceChildren(...[...r.word].map((ch, i) => {
+    const s = h('span', { textContent: ch === ' ' ? '' : ch, className: ch === ' ' ? 'sp' : '' });
+    s.style.animationDelay = `${0.5 + i * 0.07}s`;   // letters verschijnen na elkaar
+    return s;
+  }));
+  const deltas = state.players
+    .map((p) => ({ p, pts: r.deltas.find((d) => d.id === p.id)?.points ?? 0 }))
+    .sort((a, b) => b.pts - a.pts);
+  $('#reveal-deltas').replaceChildren(...deltas.map(({ p, pts }, i) => {
+    const dot = h('span', { className: 'dot' });
+    dot.style.background = p.color;
+    const li = h('li', {}, dot,
+      h('span', { textContent: p.name + (p.id === r.drawerId ? ' ✎' : '') }),
+      h('span', { className: `pts ${pts ? '' : 'zero'}`, textContent: `+${pts}` }));
+    li.style.animationDelay = `${1 + i * 0.08}s`;
+    return li;
+  }));
   if (r.reason === 'timeUp') audio.play('timeUp');
   else setTimeout(() => audio.play('reveal', r.guessedBy > 0), 700);
   stage.confettiBurst();
 });
+
 socket.on('game:over', ({ standings }) => { stage.showPodium(standings); audio.play('fanfare'); });
 ```
 
 ### Tekenen: muis/touch → socket
 
 ```javascript
-function onPointerDown(e) {
+canvas.addEventListener('pointerdown', (e) => {
+  audio.unlock();
   if (!isDrawer()) return;
-  const p = stage.boardPoint(e.clientX, e.clientY, true);
+  const p = stage.boardPoint(e.clientX, e.clientY);   // null als de pointer naast het bord zit
   if (!p) return;
-  drawing = true;
-  currentStroke = { k: 'b', c: tool.color, w: tool.size, e: tool.mode === 'eraser', x: p.x, y: p.y };
-  board.apply(currentStroke);
-  socket.emit('draw:op', currentStroke);
-}
+  e.preventDefault();
+  const x = round4(p.x), y = round4(p.y);
+  if (tool.mode === 'fill') {                 // vullen
+    sendOp({ k: 'f', x, y, c: tool.color });
+    audio.play('fill');
+    return;
+  }
+  canvas.setPointerCapture(e.pointerId);      // blijf events krijgen ook buiten de canvas
+  const op = { k: 'b', c: tool.color, w: tool.mode === 'eraser' ? tool.size * 2.2 : tool.size, e: tool.mode === 'eraser', x, y };
+  sendOp(op);                                  // 'b' = begin stroke
+  stroke = { pending: [], last: { x, y } };
+  stage.setPen({ x, y, down: true, color: tool.mode === 'eraser' ? '#c8ccd6' : tool.color, visible: true });
+});
 
-function onPointerMove(e) {
-  if (!drawing || !isDrawer()) return;
-  const p = stage.boardPoint(e.clientX, e.clientY, true);
-  if (!p) return;
-  const pts = [p.x, p.y];
-  board.apply({ k: 'p', p: pts });
-  socket.emit('draw:op', { k: 'p', p: pts });
-  socket.emit('draw:cursor', { x: p.x, y: p.y, down: true });
-}
+canvas.addEventListener('pointermove', (e) => {
+  if (!isDrawer()) return;
+  const events = e.getCoalescedEvents?.() ?? [e];   // alle tussenpunten van deze frame
+  for (const ev of events) {
+    const p = stage.boardPoint(ev.clientX, ev.clientY, !!stroke);   // clamp=true tijdens een lijn
+    if (!p) {
+      stage.setPen({ ...stage.pen, visible: false });   // pointer naast het bord
+      continue;
+    }
+    const x = round4(p.x), y = round4(p.y);
+    stage.setPen({ x, y, down: !!stroke, color: tool.mode === 'eraser' ? '#c8ccd6' : tool.color, visible: true });
+    if (stroke) {
+      const dist = Math.hypot(x - stroke.last.x, y - stroke.last.y);
+      if (dist < 0.0012) continue;                  // te kleine beweging overslaan
+      stroke.last = { x, y };
+      stroke.pending.push(x, y);
+      board.apply({ k: 'p', p: [x, y] });           // lokaal meteen tekenen
+      if (stroke.pending.length >= 200) flushStroke();
+    }
+  }
+  const last = events[events.length - 1];
+  const p = stage.boardPoint(last.clientX, last.clientY, true);
+  if (p) sendCursor(p, !!stroke);
+});
+
+const endStroke = () => {
+  if (!stroke) return;
+  flushStroke();                            // laatste punten alsnog sturen
+  stroke = null;
+  sendCursor(stage.pen, false, true);
+};
+canvas.addEventListener('pointerup', endStroke);
+canvas.addEventListener('pointercancel', endStroke);
+
+// flushStroke() stuurt stroke.pending als één 'p' message; setInterval(flushStroke, 40)
 ```
 
-> **`draw:cursor`** gaat via `volatile.emit` — bij netwerkdrukte vallen cursormessages weg, de streken (`draw:op`) **nooit**.
+> **Batch, niet per pixel:** punten worden verzameld (`stroke.pending`) en elke 40 ms in één `draw:op` bericht gestuurd. Zo gaat er één bericht per ~40 ms in plaats van honderden per seconde. `draw:cursor` wordt zelf al afgeremd tot 1 per 45 ms.
 
 ### Clock rendering (client-side, gesynct)
 
 ```javascript
-function renderClock() {
-  if (!state || !state.endsAt) return;
-  const left = Math.max(0, Math.ceil((state.endsAt - serverNow()) / 1000));
-  $('#timer').textContent = `${left}s`;
-  if (left <= 15 && left > 0) {
-    $('#timer').classList.add('is-danger');
-    stage.setTension(1 - left / 15);
-    audio.setTension(1 - left / 15);
-    if (left <= 10) audio.play('tick', left <= 5);
-    if (left <= 5) audio.play('heartbeat', (6 - left) / 5);
-  } else {
-    $('#timer').classList.remove('is-danger');
-    audio.setTension(0);
+function tick() {
+  requestAnimationFrame(tick);
+  audio.scribbleAt(scribble);          // 'kras'-geluid van de stift
+  scribble *= 0.5;
+  if (!state || screen !== 'hud') return;
+
+  const remaining = state.endsAt ? Math.max(0, state.endsAt - serverNow()) : 0;
+  const total = state.phase === 'drawing' ? state.settings.drawTime * 1000 : state.phaseDuration || 1;
+  const sec = Math.ceil(remaining / 1000);
+  $('#timer-num').textContent = state.endsAt ? sec : '--';
+  $('#timer-ring').style.strokeDashoffset = state.endsAt ? RING * (1 - Math.min(1, remaining / total)) : 0;
+
+  if (state.phase !== 'drawing') return;
+  const tension = Math.max(0, Math.min(1, 1 - remaining / TENSION_WINDOW));  // laatste 15 s
+  stage.setTension(tension, !isDrawer());
+  audio.setTension(tension);
+  $('#vignette').style.opacity = tension * (isDrawer() ? 0.5 : 0.85);
+  $('#timer').classList.toggle('is-danger', remaining <= TENSION_WINDOW);
+
+  if (sec !== lastSecond && remaining > 0) {
+    lastSecond = sec;
+    if (sec <= 10) audio.play('tick', sec <= 5);
+    if (sec <= 15) {
+      const strength = 0.6 + (1 - sec / 15) * 0.6;
+      audio.play('heartbeat', strength);
+      stage.pulse(strength);      // camera schudt zachtjes
+    }
   }
 }
 ```
 
-> De klok is **client-side** maar gesynct met `clockOffset` (`s.now - Date.now()` bij elke `room:state`). Zo tikt hij vloeiend mee zonder server-roundtrip per seconde, en blijft hij correct bij netwerk-jitter.
+> De klok is **client-side** maar gesynct met `clockOffset` (`s.now - Date.now()` bij elke `room:state`). Zo tikt hij vloeiend mee zonder server-roundtrip per seconde, en blijft hij correct bij netwerk-jitter. De ring animeren we met `strokeDashoffset` op `#timer-ring`.
 
 ---
 
@@ -1126,7 +1276,6 @@ function waitFor(s, event, pred = () => true, ms = 3000) {
     s.onAny(handler);
   });
 }
-}
 
 test('volledig spel: aanmaken, joinen, tekenen, raden, scoren en opslaan', async () => {
   const a = client(), b = client(), c = client();
@@ -1177,7 +1326,8 @@ test('volledig spel: aanmaken, joinen, tekenen, raden, scoren en opslaan', async
   b.emit('room:leave');
   const reveal2 = await waitFor(a, 'turn:reveal', (r) => r.reason === 'drawerLeft');
 
-  // Derde beurt (anna 2): kiezen verloopt automatisch.
+  // Derde beurt (anna 2): Bram is vertrokken, dus de wachtrij schuift door.
+  // De keuze verloopt automatisch (geen woord gekozen binnen de choosing-tijd).
   c.events.length = 0;
   await waitFor(c, 'turn:choices');
   const auto = await waitFor(c, 'turn:word', () => true, 2000);
@@ -1211,7 +1361,7 @@ npm test
 # ℹ tests 11  ℹ pass 11  ℹ fail 0
 ```
 
-> De integratietest start een **echte server** op een willekeurige poort, maakt **3 Socket.IO-clients** en speelt een **volledig spel** door (1 ronde, 30 s teken tijd, versneld via `timing` object). Dit vangt race conditions, event-ordering en state-sync bugs die unit tests missen.
+> De integratietest start een **echte server** op een willekeurige poort, maakt **3 Socket.IO-clients** en speelt een **volledig spel** door (3 beurten, versneld via het `timing` object: intro 50 ms, choosing 400 ms, reveal 80 ms). Dit vangt race conditions, event-ordering en state-sync bugs die unit tests missen.
 
 ---
 
@@ -1238,9 +1388,9 @@ Bestanden staan klaar:
 
 | Limiet | Impact |
 |--------|--------|
-| Slaapt na 15 min inactiviteit | Eén keer per dag koudstart (~1 min) |
+| Slaapt na 15 min inactiviteit | Cold start van ~1 min bij het volgende bezoek |
 | Geen persistent disk | `data/krabbel.db` reset bij elke deploy/herstart |
-| 750 instance-uren/maand | Precies genoeg voor 1 always-on service |
+| 750 instance-uren/maand | Precies genoeg voor 1 altijd-aan service |
 
 **Tip:** Zet een gratis uptime-check (UptimeRobot, cron-job.org) op `/healthz` elke 10 min → service blijft wakker.
 
@@ -1262,6 +1412,8 @@ docker run -p 3000:3000 -v krabbel-data:/app/data krabbel
 | `PORT` | `3000` | Poort (Render zet dit zelf) |
 | `DB_FILE` | `data/krabbel.db` | Pad naar SQLite (bijv. `/data/krabbel.db` op volume) |
 | `NODE_VERSION` | `22` | Via `.node-version` / `render.yaml` |
+
+> `PORT` en `DB_FILE` worden in `server/index.js` gelezen: `Number(process.env.PORT) || 3000` en `createApp({ dbFile: process.env.DB_FILE })`.
 
 ---
 
@@ -1290,6 +1442,8 @@ io.use((socket, next) => {
   next();
 });
 ```
+
+> **Let op:** dit telt *iedere* verbinding, niet alleen `room:create`. Wil je het precies op kamers beperken, zet dan `rec.count++` in het `room:create` event in plaats van in `io.use`, en laat `io.use` alleen de verbinding toelaten.
 
 </details>
 
@@ -1327,13 +1481,14 @@ krabbel/
 ├── README.md               # opstarten, spelregels, API, deployen
 ├── docs/
 │   ├── krabbel-cursus.md   # deze cursus
+│   ├── quickstart.md       # korte versie voor studenten
 │   └── krabbel-banner.svg  # banner
 ├── server/
 │   ├── index.js            # Express + Socket.IO server, kamers, REST, healthcheck
 │   ├── game.js             # Room: toestandsmachine, timers, punten, hints
 │   ├── db.js               # SQLite repository (words, players, games, drawings)
 │   ├── util.js             # pure helpers: judgeGuess, maskWord, points, clean*
-│   └── words.js            # 253 Nederlandse woorden (seed)
+│   └── words.js            # 254 Nederlandse woorden (seed)
 ├── public/
 │   ├── index.html          # importmap (three → /vendor/three), #ui, schermen
 │   ├── css/style.css       # alle styling, scherm-overgangen
@@ -1464,7 +1619,7 @@ De server vertrouwt nooit blind op de client. Wat er al zit:
 
 | Risico | Miter |
 |--------|-------|
-| XSS via namen/chat | `cleanName` strippt `<>` en control-tekens; client rendert met `textContent` (geen `innerHTML`) |
+| XSS via namen/chat | `cleanName` strippt `<>` en control-tekens; client rendert met `textContent`/`createElement` (geen `innerHTML`) |
 | Kleur-injectie | `cleanColor` accepteert alleen `#rrggbb` |
 | Overlading via tekenen | `MAX_POINTS_PER_TURN = 80_000`, max 400 punten per message, `maxHttpBufferSize: 1e5` |
 | Overlading via chat | rate limit 350 ms per speler, max 80 tekens |
@@ -1478,6 +1633,8 @@ De server vertrouwt nooit blind op de client. Wat er al zit:
 1. **Rate limit op `room:create`** (zie Uitdaging 1) — anders kan één client onbeperkt kamers + timers aanmaken.
 2. **HTTPS** — Render/Docker zet TLS automatisch om; lokaal achter Caddy/nginx.
 3. **Secrets** — geen API-keys in de repo; `DB_FILE` en `PORT` zijn de enige env-vars.
+
+> **Nog een verschil met de echte code:** `cleanName` vervangt `<` en `>` door niets (dus `<b>Jan</b>` wordt `bJan/b`), het strippt ze niet als blok. Veilig is dat wel: er blijft geen HTML-tag over.
 
 ---
 
