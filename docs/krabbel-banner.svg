@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-label="Krabbel">
+  <rect width="1200" height="360" rx="28" fill="#0d1430"/>
+  <path d="M110 250c70-150 130-210 175-120s105 55 185-105" stroke="#ffd23f" stroke-width="26" fill="none" stroke-linecap="round"/>
+  <circle cx="470" cy="250" r="10" fill="#ffd23f"/>
+  <text x="520" y="175" font-family="Georgia, 'Times New Roman', serif" font-size="96" font-weight="bold" fill="#f6f7f3">Krabbel</text>
+  <text x="524" y="225" font-family="Helvetica, Arial, sans-serif" font-size="27" fill="#9aa4bf">realtime multiplayer · Socket.IO · Three.js · SQLite</text>
+</svg>
